@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var col: LinearLayout
     private lateinit var script: EditText
     private lateinit var status: TextView
+    private lateinit var a11yStatus: TextView
     private var pendingLaunch = false
 
     private val muted = Color.parseColor("#9AA4B2")
@@ -95,6 +96,29 @@ class MainActivity : Activity() {
         check("فتح كاميرا الفيديو تلقائياً", p.openCamera) { p.openCamera = it }
         check("كتم أصوات التنبيه أثناء المتابعة", p.mute) { p.mute = it }
 
+        // ----- following the voice while the camera records -----
+        col.addView(label("المتابعة أثناء تسجيل الكاميرا", 20f, Color.WHITE, bold = true), lp(28))
+        col.addView(label(
+            "وقت الكاميرا تسجّل، أندرويد بيعطيها الميكروفون لحالها. لحتى يضل الملقّن يسمعك، فعّل «خدمة إمكانية الوصول» تبع التطبيق مرة وحدة:\n" +
+            "١. اكبس «معلومات التطبيق»، بعدين ⋮ فوق، واختار «السماح بالإعدادات المقيدة» (إذا ظهرت).\n" +
+            "٢. ارجع واكبس «تفعيل الخدمة»، وافتح «التطبيقات المثبتة»، وشغّل «ملقّن الكاميرا».\n" +
+            "الخدمة ما بتقرأ الشاشة ولا بتتحكم بشي، بس بتسمح للتطبيق يسمع الميكروفون مع الكاميرا.",
+            14f, muted), lp(6))
+        a11yStatus = label("", 15f, Color.WHITE)
+        col.addView(a11yStatus, lp(10))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(bigButton("معلومات التطبيق", Color.parseColor("#2A313C"), Color.WHITE) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(bigButton("تفعيل الخدمة", Color.parseColor("#2A313C"), Color.WHITE) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
+        col.addView(row, lp(8))
+        check("استخدام الميكروفون المشترك مع الكاميرا", p.sharedMic) { p.sharedMic = it }
+        spinner("خدمة التعرّف على الكلام", listOf(
+            "google" to "Google (أدق، بيحتاج إنترنت)",
+            "ondevice" to "على الجهاز (بدون إنترنت)"), p.engine) { p.engine = it }
+
         col.addView(label(
             "• حرّك النافذة من المقبض ⠿ وكبّرها من الزاوية ◢.\n" +
             "• اضغط على أي كلمة لينتقل المؤشر لعندها.\n" +
@@ -127,6 +151,11 @@ class MainActivity : Activity() {
             append(if (mic) "✓ الميكروفون مسموح" else "✗ الميكروفون غير مسموح بعد")
             append('\n')
             append(if (rec != null) "✓ خدمة التعرّف على الكلام: $rec" else "✗ ما في خدمة تعرّف على الكلام. نزّل أو حدّث تطبيق Google من Play Store")
+        }
+        a11yStatus.text = when {
+            Build.VERSION.SDK_INT < 33 -> "✗ الميزة بتحتاج أندرويد ١٣ أو أحدث"
+            a11yEnabled() -> "✓ خدمة إمكانية الوصول مفعّلة: الملقّن بيسمعك وقت التسجيل"
+            else -> "✗ خدمة إمكانية الوصول مو مفعّلة بعد"
         }
     }
 

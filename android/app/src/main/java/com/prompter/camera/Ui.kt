@@ -1,6 +1,8 @@
 package com.prompter.camera
 
+import android.content.ComponentName
 import android.content.Context
+import android.provider.Settings
 import android.graphics.drawable.GradientDrawable
 
 fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
@@ -20,3 +22,10 @@ val LANGS = listOf(
     "en-US" to "English (US)",
     "en-GB" to "English (UK)",
 )
+
+/** True when the user has switched on this app's accessibility service. */
+fun Context.a11yEnabled(): Boolean {
+    val s = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+    val me = ComponentName(this, PrompterA11y::class.java)
+    return s.split(':').any { ComponentName.unflattenFromString(it) == me }
+}

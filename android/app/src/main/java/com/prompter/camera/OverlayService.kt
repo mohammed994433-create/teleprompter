@@ -15,6 +15,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.media.AudioFormat
 import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.os.Build
@@ -22,6 +23,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.RecognizerIntent
@@ -91,6 +93,11 @@ class OverlayService : Service() {
     private var prevTail = listOf<String>()
     private var silent = 0
     private var mutedNow = false
+    private var feed: MicFeed? = null
+    private var curRead: ParcelFileDescriptor? = null
+    private var engineUsed = ""
+    private lateinit var meter: View
+    private var rmsDb = 0f
 
     private var autoOn = false
     private var lastFrame = 0L
@@ -211,11 +218,14 @@ class OverlayService : Service() {
             btn("▲") { step(-1) }, btn("▼") { step(1) },
             bSlow, bFast,
             btn("A−") { font(-2) }, btn("A+") { font(2) },
-            btn("✕") { stopSelf() },
         )
         for (v in items) tools.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginStart = dp(5) })
         val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tools) }
         bar.addView(hs, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val close = btn("✕") { stopSelf() }
+        close.textSize = 18f
+        close.background = rounded(0xCCD93A3A.toInt(), dp(20).toFloat())
+        bar.addView(close, LinearLayout.LayoutParams(dp(44), dp(40)).apply { marginStart = dp(6) })
         r.addView(bar)
 
         // the script
@@ -248,6 +258,8 @@ class OverlayService : Service() {
             textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             gravity = Gravity.CENTER
         }
+        meter = View(this).apply { background = rounded(0xFF3DDC84.toInt(), dp(3).toFloat()); visibility = View.INVISIBLE }
+        foot.addView(meter, LinearLayout.LayoutParams(dp(4), dp(6)).apply { marginStart = dp(8); marginEnd = dp(6) })
         foot.addView(heard, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val resize = TextView(this).apply {
             text = "◢"
@@ -454,10 +466,29 @@ class OverlayService : Service() {
         listening = true
         silent = 0
         mute(true)
-        heard.text = "عم اسمعك…"
+        feed = null
+        if (p.sharedMic && Build.VERSION.SDK_INT >= 33 && a11yEnabled()) {
+            val f = MicFeed()
+            if (f.start()) feed = f
+        }
+        heard.text = if (feed != null) "عم اسمعك… (ميكروفون مشترك مع الكاميرا)" else "عم اسمعك…"
         newRecognizer()
         startRec()
         updatePlay()
+        h.post(meterRun)
+    }
+
+    private val meterRun = object : Runnable {
+        override fun run() {
+            if (!listening || root == null) { meter.visibility = View.INVISIBLE; return }
+            val f = feed
+            val frac = if (f != null) (f.level / 2500f) else ((rmsDb + 2f) / 12f)
+            val lpm = meter.layoutParams
+            lpm.width = dp(4) + (frac.coerceIn(0f, 1f) * dp(56)).toInt()
+            meter.layoutParams = lpm
+            meter.visibility = View.VISIBLE
+            h.postDelayed(this, 120)
+        }
     }
 
     private fun stopListen() {
@@ -465,19 +496,28 @@ class OverlayService : Service() {
         h.removeCallbacks(restartRun)
         try { rec?.destroy() } catch (_: Exception) {}
         rec = null
+        feed?.stop()
+        feed = null
+        try { curRead?.close() } catch (_: Exception) {}
+        curRead = null
         mute(false)
         if (root != null) updatePlay()
     }
 
     private fun newRecognizer() {
         try { rec?.destroy() } catch (_: Exception) {}
+        val onDevice = p.engine == "ondevice" && Build.VERSION.SDK_INT >= 31 &&
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
         val cn = pickRecognizer(this)
-        rec = (if (cn != null) SpeechRecognizer.createSpeechRecognizer(this, cn)
-               else SpeechRecognizer.createSpeechRecognizer(this)).apply { setRecognitionListener(listener) }
+        engineUsed = if (onDevice) "ondevice" else "google"
+        rec = when {
+            onDevice -> SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            cn != null -> SpeechRecognizer.createSpeechRecognizer(this, cn)
+            else -> SpeechRecognizer.createSpeechRecognizer(this)
+        }.apply { setRecognitionListener(listener) }
     }
 
-    private fun startRec() {
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+    private fun recIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, p.lang)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, p.lang)
@@ -487,6 +527,19 @@ class OverlayService : Service() {
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4000L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 4000L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 20000L)
+        }
+
+    private fun startRec() {
+        val i = recIntent()
+        val f = feed
+        if (f != null && Build.VERSION.SDK_INT >= 33) {
+            val rd = f.newPipe()
+            try { curRead?.close() } catch (_: Exception) {}
+            curRead = rd
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, rd)
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, MicFeed.RATE)
         }
         try { rec?.startListening(i) } catch (_: Exception) { newRecognizer(); restart(500) }
     }
@@ -506,7 +559,7 @@ class OverlayService : Service() {
     private val listener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {}
         override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onRmsChanged(rmsdB: Float) { rmsDb = rmsdB }
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -532,15 +585,33 @@ class OverlayService : Service() {
                 }
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                     silent++
-                    if (silent >= 3) heard.text = "ما عم يوصلني صوت… (إذا الكاميرا عم تسجّل، ممكن تكون آخذة الميكروفون)"
+                    if (silent >= 3) heard.text = silenceHint()
                     restart(100)
                 }
-                12, 13 -> { // language not supported / not available
-                    heard.text = "اللغة المختارة مو مدعومة بخدمة الكلام بالجوال. جرّب لغة تانية من الإعدادات."
+                13 -> { // language model not on the phone yet
+                    if (engineUsed == "ondevice" && Build.VERSION.SDK_INT >= 33) {
+                        try { rec?.triggerModelDownload(recIntent()) } catch (_: Exception) {}
+                        heard.text = "عم ينزّل نموذج اللغة على الجوال… جرّب بعد شوي"
+                    } else heard.text = "اللغة المختارة مو متوفرة بخدمة الكلام. جرّب لغة تانية أو خدمة تانية من الإعدادات."
+                    stopListen()
+                }
+                12 -> { // language not supported
+                    heard.text = "اللغة المختارة مو مدعومة بخدمة الكلام. جرّب لغة تانية أو خدمة تانية من الإعدادات."
                     stopListen()
                 }
                 else -> restart(400)
             }
+        }
+    }
+
+    private fun silenceHint(): String {
+        val f = feed
+        return when {
+            f != null && f.level > 400 ->
+                "الصوت واصل بس خدمة التعرّف ما عم تقبله. جرّب «خدمة التعرّف: على الجهاز» من إعدادات التطبيق."
+            f != null -> "ما عم يوصلني صوت… قرّب الجوال أو احكي أعلى."
+            a11yEnabled() -> "ما عم يوصلني صوت…"
+            else -> "ما عم يوصلني صوت. إذا الكاميرا عم تسجّل، فعّل «خدمة إمكانية الوصول» من إعدادات التطبيق."
         }
     }
 

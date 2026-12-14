@@ -29,6 +29,8 @@ class Prefs(c: Context) {
     var speed by int("speed", 30)             // dp per second in auto mode
     var mute by bool("mute", true)
     var openCamera by bool("openCamera", true)
+    var sharedMic by bool("sharedMic", true)   // capture audio ourselves (shares the mic with the camera)
+    var engine by str("engine", "google")      // google | ondevice
     var winX by int("winX", -1)
     var winY by int("winY", -1)
     var winW by int("winW", -1)

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ملقّن الكاميرا</string>
+    <string name="a11y_desc">تسمح هذه الخدمة لملقّن الكاميرا بسماع صوتك أثناء تسجيل الفيديو بكاميرا الجوال، حتى يتابع النص معك. لا تقرأ الخدمة محتوى الشاشة ولا تتحكم بأي تطبيق.</string>
 </resources>
